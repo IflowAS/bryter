@@ -1,0 +1,82 @@
+# Releases main: picks the next version over the latest vX.Y.Z tag, builds the
+# binaries and publishes them as a GitHub release, which creates the tag.
+# Start it from Actions → release → Run workflow, or:
+#   gh workflow run release.yml -f bump=patch     # or minor, major
+# Run on any other branch it rehearses: it builds, but releases nothing.
+# A v* tag pushed by hand is released as it is.
+#
+# Only git, go and gh, which the runner has: no third-party actions.
+name: release
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Part of the version to bump
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+# Two runs at once could pick the same version.
+concurrency: release
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: check out
+        run: |
+          gh repo clone "$GH_REPO" . -- --quiet
+          git checkout --quiet --detach "$GITHUB_SHA"
+
+      - name: version
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            tag=$GITHUB_REF_NAME
+          else
+            latest=$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+            if [ -n "$latest" ] && [ "$(git rev-list -n 1 "$latest")" = "$GITHUB_SHA" ]; then
+              echo "::error::Nothing to release: $GITHUB_REF_NAME is $latest already"
+              exit 1
+            fi
+            IFS=. read -r major minor patch <<< "${latest:-v0.0.0}"
+            major=${major#v}
+            case $BUMP in
+              major) tag=v$((major + 1)).0.0 ;;
+              minor) tag=v$major.$((minor + 1)).0 ;;
+              patch) tag=v$major.$minor.$((patch + 1)) ;;
+              *) echo "::error::bump is '$BUMP', not patch, minor or major"; exit 1 ;;
+            esac
+            echo "${latest:-no release yet} → $tag ($BUMP)"
+          fi
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+
+      # The runner keeps Go in its tool cache, off PATH. If go.mod asks for a
+      # newer Go than the newest there, go downloads that one itself.
+      - name: build
+        run: |
+          PATH="$(ls -d "$RUNNER_TOOL_CACHE"/go/*/x64/bin | sort -V | tail -n 1):$PATH"
+          export CGO_ENABLED=0
+          go version
+          mkdir dist
+          # One at a time: the runner has two cores, which go build keeps busy.
+          for target in linux/amd64 darwin/arm64 darwin/amd64 windows/amd64; do
+            os=${target%/*} arch=${target#*/} ext=
+            if [ "$os" = windows ]; then ext=.exe; fi
+            GOOS=$os GOARCH=$arch go build -trimpath -ldflags="-s -w" -o "dist/bryter-$os-$arch$ext" .
+          done
+          ls -l dist
+
+      - name: release
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::notice::Rehearsal on $GITHUB_REF_NAME: built $TAG, released nothing. Releases come from main."
+            exit 0
+          fi
+          gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "$TAG" --generate-notes

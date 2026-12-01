@@ -1,0 +1,68 @@
+# Checks every pull request and every push to main: formatting, vet, the test
+# suite, then one compile per target the release builds — most of what breaks
+# here breaks on the platform the author was not using.
+#
+# Only git, go and gh, which the runner has: no third-party actions.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+# A new push to the same branch makes the running check pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: check out
+        run: |
+          gh repo clone "$GH_REPO" . -- --quiet
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            # GITHUB_REF is refs/pull/<n>/merge here: the commit merging the PR
+            # would create, which is what we want to test.
+            git fetch --quiet origin "$GITHUB_REF"
+            git checkout --quiet --detach FETCH_HEAD
+          else
+            git checkout --quiet --detach "$GITHUB_SHA"
+          fi
+          git log -1 --oneline
+
+      # The runner keeps Go in its tool cache, off PATH. If go.mod asks for a
+      # newer Go than the newest there, go downloads that one itself.
+      - name: go
+        run: |
+          ls -d "$RUNNER_TOOL_CACHE"/go/*/x64/bin | sort -V | tail -n 1 >> "$GITHUB_PATH"
+
+      - name: gofmt
+        run: |
+          go version
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            while IFS= read -r f; do
+              echo "::error file=$f::not gofmt'd — run: gofmt -w $f"
+            done <<< "$unformatted"
+            exit 1
+          fi
+
+      - name: vet
+        run: go vet ./...
+
+      - name: test
+        run: go test ./...
+
+      - name: build
+        run: |
+          export CGO_ENABLED=0
+          # One at a time: the runner has two cores, which go build keeps busy.
+          for target in linux/amd64 darwin/arm64 darwin/amd64 windows/amd64; do
+            os=${target%/*} arch=${target#*/}
+            echo "building $os/$arch"
+            GOOS=$os GOARCH=$arch go build -o /dev/null .
+          done
