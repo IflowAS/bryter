@@ -237,9 +237,10 @@ func (d *DB) mysqlDSN() (string, string, error) {
 }
 
 // Query runs an arbitrary statement and returns the first result set as strings.
-func (d *DB) Query(ctx context.Context, query string, maxRows int) QueryResult {
+// The return value is named so the deferred timing below writes to the result
+// the caller receives, not to a copy already on its way out.
+func (d *DB) Query(ctx context.Context, query string, maxRows int) (res QueryResult) {
 	start := time.Now()
-	res := QueryResult{}
 	defer func() { res.Duration = time.Since(start) }()
 
 	conn, err := d.open()
