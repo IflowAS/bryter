@@ -30,6 +30,8 @@ no runtime to install.
 
 ## What it looks like
 
+![bryter: starting a server, watching its output, copying a tunnel URL and running a query](https://github.com/user-attachments/assets/325c2722-eb66-4d7c-a88b-783df135d6bd)
+
 The process list on the left, the selected process's output on the right. The
 bar along the bottom is the only place the keys are written down, so it changes
 with whatever has focus.
